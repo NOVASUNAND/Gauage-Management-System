@@ -1,0 +1,17 @@
+# Secrets, Keys & Credentials (NEVER COMMIT)
+*.pem
+!**/public_key.pem
+*private_key*
+*license*.json
+*machine_request*.txt
+Login_credentials.txt
+.env
+
+# Compiled Binaries & Build Artifacts
+*.exe
+*.dist
+node_modules/
+src-tauri/target/
+dist/
+__pycache__/
+*.pyc

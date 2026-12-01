@@ -1,0 +1,7 @@
+{
+  "LicenseId": "81219ebda753ae27ae4eeab3",
+  "Fingerprint": "AEBB215597B60BFB94A330148871F66194C3CEDF08A5C994F06213B64B4A34DA",
+  "Project": "Gauge Management Software ",
+  "Expiry": "2026-10-29T04:56:22.401Z",
+  "Signature": "kSGVhaXNNjKeiRQO7C1IYlCLgY1KSZgKMQ1dktb86lK4iZ846-kD_njQXvoJof5blHuC75FC4vJgj5vNt2c1BQ"
+}
