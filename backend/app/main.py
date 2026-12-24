@@ -1,6 +1,8 @@
 from __future__ import annotations
 import sys
 import os
+import time
+import logging
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, Depends, HTTPException, status, Request, UploadFile, File, Form
 from fastapi.openapi.docs import get_swagger_ui_html
@@ -68,18 +70,29 @@ async def custom_swagger_ui_html():
 # Global exception handler for validation errors
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    print(f"[DEBUG] Validation error: {exc.errors()}")
-    # Don't try to serialize FormData - just show the errors
+    print(f"[BUG/ERROR] 422 ValidationError on {request.method} {request.url.path}: {exc.errors()}")
     return JSONResponse(
         status_code=422,
         content={"detail": exc.errors()}
     )
 
-# General exception handler for all other errors
+# Global exception handler for HTTP errors (4xx / 5xx)
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    if exc.status_code >= 500:
+        print(f"[BUG/ERROR] {exc.status_code} on {request.method} {request.url.path}: {exc.detail}")
+    elif exc.status_code >= 400:
+        print(f"[API-ERROR] {exc.status_code} on {request.method} {request.url.path}: {exc.detail}")
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=getattr(exc, "headers", None) or None,
+    )
+
+# General exception handler for all other unhandled errors
 @app.exception_handler(Exception)
 async def general_exception_handler(request: Request, exc: Exception):
-    print(f"[DEBUG] General error: {str(exc)}")
-    print(f"[DEBUG] Error type: {type(exc)}")
+    print(f"[BUG/ERROR] 500 Unhandled {type(exc).__name__} on {request.method} {request.url.path}: {str(exc)}")
     import traceback
     traceback.print_exc()
     return JSONResponse(
@@ -189,6 +202,8 @@ def _ensure_default_company_and_users():
             "ALTER TABLE public.gauge_requests ADD COLUMN IF NOT EXISTS returned_at TIMESTAMPTZ",
             "ALTER TABLE public.gauge_requests ADD COLUMN IF NOT EXISTS return_status VARCHAR(50)",
             "ALTER TABLE public.gauge_requests ADD COLUMN IF NOT EXISTS return_remarks TEXT",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS notes TEXT",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1",
         ]:
             try:
                 db.execute(text(stmt))
@@ -315,6 +330,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Endpoint & Bug Audit Logger: records every API call, status code, latency, and unhandled crash
+@app.middleware("http")
+async def request_audit_logger(request: Request, call_next):
+    start = time.perf_counter()
+    query = f"?{request.url.query}" if request.url.query else ""
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        print(f"[ENDPOINT] {request.method} {request.url.path}{query} -> {response.status_code} ({elapsed_ms:.1f}ms) [client={client_ip}]")
+        return response
+    except Exception as exc:
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        print(f"[BUG/CRASH] {request.method} {request.url.path}{query} -> 500 ({elapsed_ms:.1f}ms) [client={client_ip}] {type(exc).__name__}: {exc}")
+        import traceback
+        traceback.print_exc()
+        raise
 
 # License Gatekeeper: enforce that application routes are locked until valid license is activated
 @app.middleware("http")
@@ -4436,8 +4469,25 @@ def ensure_reports_new_tables(db: Session):
               company_id INTEGER NOT NULL DEFAULT 1
             )
         """))
-        db.execute(text("ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1"))
-        db.execute(text("ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1"))
+        for alter_stmt in [
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS gauge_id INTEGER",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS title TEXT",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS notes TEXT",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS bucket TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS object_key TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS etag TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS size_bytes BIGINT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS content_type TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS original_name TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1",
+        ]:
+            try:
+                db.execute(text(alter_stmt))
+            except Exception:
+                pass
         db.commit()
     except Exception:
         try:
@@ -4822,6 +4872,7 @@ async def create_report_with_files(
             RETURNING id
         """), {"gid": gauge_id, "title": title.strip(), "notes": (notes or "").strip(), "cid": company_id})
         report_id = int(res.fetchone()[0])
+        db.commit()
 
         print(f"[DEBUG] Report created with ID: {report_id}")
 

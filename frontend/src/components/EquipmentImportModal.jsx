@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { Modal, Button, Upload, Alert, Table, Select, Tabs, Descriptions, Tag, message } from 'antd'
 import { UploadOutlined, FileExcelOutlined, FileTextOutlined, CheckCircleOutlined, ExclamationCircleOutlined, CloudUploadOutlined } from '@ant-design/icons'
+import API_BASE_URL from '../config/api'
 
 const styles = `
   .import-modal .ant-modal-header {
@@ -77,6 +78,26 @@ export default function EquipmentImportModal({ open, onClose }) {
     return false
   }
 
+  const downloadTemplate = async (endpoint, filename) => {
+    try {
+      const token = localStorage.getItem('token')
+      const headers = token ? { Authorization: `Bearer ${token}` } : {}
+      const res = await fetch(`${API_BASE_URL}${endpoint}`, { headers })
+      if (!res.ok) throw new Error((await res.text()) || 'Failed to download template')
+      const blob = await res.blob()
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (e) {
+      message.error(e.message || 'Template download failed')
+    }
+  }
+
   const doValidate = async () => {
     if (!file) return setError('Choose a file')
     try {
@@ -84,7 +105,9 @@ export default function EquipmentImportModal({ open, onClose }) {
       setError('')
       const fd = new FormData()
       fd.append('file', file)
-      const res = await fetch('/api/equipment/import/validate', { method: 'POST', body: fd })
+      const token = localStorage.getItem('token')
+      const headers = token ? { Authorization: `Bearer ${token}` } : {}
+      const res = await fetch(`${API_BASE_URL}/api/equipment/import/validate`, { method: 'POST', headers, body: fd })
       if (!res.ok) throw new Error(await res.text() || 'Validation failed')
       setValidResp(await res.json())
       setDecisions({})
@@ -102,9 +125,14 @@ export default function EquipmentImportModal({ open, onClose }) {
     try {
       setCommitting(true)
       setError('')
-      const res = await fetch('/api/equipment/import/commit', {
+      const token = localStorage.getItem('token')
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      }
+      const res = await fetch(`${API_BASE_URL}/api/equipment/import/commit`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           parsed_payload_id: validResp.parsed_payload_id,
           file_name: file?.name || null,
@@ -141,10 +169,10 @@ export default function EquipmentImportModal({ open, onClose }) {
         className="import-modal"
       >
         <div style={{ display: 'flex', gap: 12, marginBottom: 16 }}>
-          <Button icon={<FileTextOutlined />} href="/api/equipment/import/template.csv" target="_blank">
+          <Button icon={<FileTextOutlined />} onClick={() => downloadTemplate('/api/equipment/import/template.csv', 'equipment_template.csv')}>
             CSV Template
           </Button>
-          <Button icon={<FileExcelOutlined />} href="/api/equipment/import/template.xlsx" target="_blank">
+          <Button icon={<FileExcelOutlined />} onClick={() => downloadTemplate('/api/equipment/import/template.xlsx', 'equipment_template.xlsx')}>
             Excel Template
           </Button>
         </div>

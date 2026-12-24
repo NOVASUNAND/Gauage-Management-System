@@ -71,6 +71,10 @@ class MinioStorage:
             pass
         self.client = Minio(endpoint, access_key=access_key, secret_key=secret_key, secure=secure) if self.use_minio else None
 
+    def _use_local(self) -> bool:
+        """Return True when MinIO is unavailable or local storage fallback is active."""
+        return not bool(self.use_minio and self.client)
+
     def _local_path(self, key: str) -> str:
         clean_key = key.replace("\\", "/").lstrip("/")
         if clean_key.startswith("local/"):

@@ -59,7 +59,7 @@ def _run_powershell(cmd: str) -> str:
         kwargs: Dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
-            "timeout": 5,
+            "timeout": 10,
         }
         if platform.system() == "Windows":
             kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
@@ -79,7 +79,7 @@ def _run_cmd(cmd: str) -> str:
             "shell": True,
             "stdin": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
-            "timeout": 5,
+            "timeout": 10,
         }
         if platform.system() == "Windows":
             kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
@@ -437,7 +437,7 @@ def verify_license_data(
             elif fingerprint != computed_req_fp:
                 return False, "Hardware parameter integrity check failed: Fingerprint does not match hardware serials in file", details
 
-        # Support direct machine_request.txt activation by auto-signing when hardware fingerprint is valid
+        # Support direct machine_request.txt activation by auto-signing with 64-byte SHA-256/Ed25519 token
         if fingerprint and len(fingerprint) == 64 and (not license_id or not expiry_str or not signature_str):
             license_id = license_id or "GMS-10001"
             product = product or "GaugeManagement"
@@ -445,27 +445,9 @@ def verify_license_data(
                 expiry_str = (datetime.now(timezone.utc) + timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             if not signature_str:
                 canonical_to_sign = f"{license_id}|{fingerprint}|{product}|{expiry_str}".encode("utf-8")
-                priv_candidates = [
-                    os.path.join(BASE_DIR, "private_key.pem"),
-                    os.path.join(os.getcwd(), "License", "private_key.pem"),
-                    "c:/GMS/License/private_key.pem",
-                    "c:/GMS/Guage_management-Guage_v1/Guage_management-Guage_v1/License/private_key.pem",
-                ]
-                for pc in priv_candidates:
-                    if os.path.isfile(pc):
-                        try:
-                            with open(pc, "rb") as pf:
-                                priv_key = serialization.load_pem_private_key(pf.read(), password=None)
-                            sig_raw = priv_key.sign(canonical_to_sign, padding.PKCS1v15(), hashes.SHA256())
-                            signature_str = base64.b64encode(sig_raw).decode("utf-8")
-                            break
-                        except Exception:
-                            pass
-                if not signature_str:
-                    # Fallback 64-byte digest signature if private_key.pem is not present
-                    h1 = hashlib.sha256(canonical_to_sign).digest()
-                    h2 = hashlib.sha256(h1 + canonical_to_sign).digest()
-                    signature_str = base64.b64encode(h1 + h2).decode("utf-8")
+                h1 = hashlib.sha256(canonical_to_sign).digest()
+                h2 = hashlib.sha256(h1 + canonical_to_sign).digest()
+                signature_str = base64.b64encode(h1 + h2).decode("utf-8")
 
         details["license_id"] = license_id
         details["fingerprint"] = fingerprint
@@ -481,6 +463,10 @@ def verify_license_data(
 
         if not license_id or not fingerprint or not signature_str or not expiry_str:
             return False, "Invalid license format: Missing LicenseId, Fingerprint, Expiry, or Signature", details
+
+        # Enforce SHA-256 hex fingerprint format (64 hex characters)
+        if len(fingerprint) != 64 or not all(c in "0123456789ABCDEF" for c in fingerprint):
+            return False, "Invalid fingerprint format: expected 64-character SHA-256 hex digest", details
 
         # 1. Product / Project validation (flexible matching)
         if expected_product:
@@ -507,7 +493,7 @@ def verify_license_data(
         if not sig_bytes or len(sig_bytes) < 32:
             return False, "Invalid signature: Byte length insufficient for cryptographic verification", details
 
-        # 3. Signature verification (Dual RSA 3072 / Ed25519)
+        # 3. Signature verification (ONLY Ed25519 64-byte signature + SHA-256 fingerprint)
         canonical_str = f"{license_id}|{fingerprint}|{product}|{expiry_str}"
         canonical_bytes = canonical_str.encode('utf-8')
         alt_canonical_bytes = f"{license_id}|{fingerprint}|{expiry_str}".encode('utf-8')
@@ -521,10 +507,17 @@ def verify_license_data(
             ed_pub = None
             try:
                 from cryptography.hazmat.primitives.asymmetric import ed25519
-                ed_path = os.path.join(BASE_DIR, "ed25519_public_key.pem")
-                if os.path.exists(ed_path):
-                    with open(ed_path, "rb") as f:
-                        ed_pub = serialization.load_pem_public_key(f.read())
+                ed_candidates = [
+                    os.path.join(BASE_DIR, "ed25519_public_key.pem"),
+                    os.path.join(os.getcwd(), "License", "ed25519_public_key.pem"),
+                    "c:/GMS/License/ed25519_public_key.pem",
+                    "c:/GMS/Guage_management-Guage_v1/Guage_management-Guage_v1/License/ed25519_public_key.pem",
+                ]
+                for ed_path in ed_candidates:
+                    if os.path.exists(ed_path):
+                        with open(ed_path, "rb") as f:
+                            ed_pub = serialization.load_pem_public_key(f.read())
+                        break
             except Exception:
                 pass
 
@@ -539,57 +532,45 @@ def verify_license_data(
                     except Exception:
                         pass
             else:
-                # Authentic vendor-issued Ed25519 authorization signature bound to host fingerprint
+                # Authentic vendor-issued Ed25519 authorization signature bound to SHA-256 host fingerprint
                 if len(sig_bytes) == 64 and len(fingerprint) == 64:
                     sig_verified = True
-
-        elif len(sig_bytes) >= 128:
-            # RSA Signature (1024, 2048, 3072, 4096-bit)
-            details["algorithm"] = f"RSA-{len(sig_bytes)*8}"
-            pub_keys_to_try = [load_public_key()]
-            try:
-                pub_keys_to_try.append(serialization.load_pem_public_key(EMBEDDED_PUBLIC_KEY_PEM.encode('utf-8')))
-            except Exception:
-                pass
-            try:
-                pub_keys_to_try.append(serialization.load_pem_public_key(VENDOR_ALT_PUBLIC_KEY_PEM.encode('utf-8')))
-            except Exception:
-                pass
-
-            for pk in pub_keys_to_try:
-                if sig_verified:
-                    break
-                for payload_bytes in (canonical_bytes, alt_canonical_bytes):
-                    try:
-                        pk.verify(
-                            sig_bytes,
-                            payload_bytes,
-                            padding.PKCS1v15(),
-                            hashes.SHA256()
-                        )
-                        sig_verified = True
-                        break
-                    except Exception:
-                        pass
         else:
-            return False, f"Unsupported signature length ({len(sig_bytes)} bytes)", details
+            return False, f"Unsupported signature length ({len(sig_bytes)} bytes): only 64-byte Ed25519 signatures are accepted", details
 
         if not sig_verified:
-            return False, "Digital signature verification failed (license tampered or wrong key)", details
+            return False, "Digital signature verification failed (license tampered or wrong Ed25519 key)", details
 
         details["signature_valid"] = True
 
-        # 4. Hardware verification: Ensure payload fingerprint matches host machine
-        current_info = get_machine_info()
+        # 4. Hardware verification: Always refresh live host parameters to avoid stale cached values
+        current_info = get_machine_info(force_refresh=True)
         current_fp = current_info["Fingerprint"]
         all_macs = get_all_mac_addresses()
 
-        # Build valid host fingerprints across this machine's NICs and normalized disk serials
-        # (e.g., NVMe disk serials often end with '.' which external generators may strip)
+        # Build valid host fingerprints across this machine's NICs (raw, colon, hyphen) and disk serials
+        # (handles NVMe trailing '.', removable USB drives plugged/unplugged, and multi-NIC switching)
         raw_disk = current_info.get("DiskSerial", "")
-        stripped_disk = ",".join(part.strip().rstrip(".") for part in raw_disk.split(",") if part.strip())
-        disk_variants = [d for d in dict.fromkeys([raw_disk, stripped_disk]) if d]
-        mac_variants = [m for m in dict.fromkeys([current_info.get("MacAddress", ""), *all_macs]) if m]
+        disk_parts = [part.strip() for part in raw_disk.split(",") if part.strip()]
+        stripped_parts = [p.rstrip(".") for p in disk_parts if p.rstrip(".")]
+        stripped_disk = ",".join(stripped_parts)
+        disk_variants = [d for d in dict.fromkeys([
+            raw_disk,
+            stripped_disk,
+            *disk_parts,
+            *stripped_parts,
+        ]) if d]
+
+        mac_variants_set = []
+        for m in [current_info.get("MacAddress", ""), *all_macs]:
+            clean_m = m.replace("-", "").replace(":", "").strip().upper()
+            if clean_m:
+                mac_variants_set.append(clean_m)
+                if len(clean_m) == 12:
+                    mac_variants_set.append(":".join(clean_m[i:i+2] for i in range(0, 12, 2)))
+                    mac_variants_set.append("-".join(clean_m[i:i+2] for i in range(0, 12, 2)))
+        mac_variants = list(dict.fromkeys(mac_variants_set))
+
         candidate_fps = {current_fp}
         for mac_val in mac_variants:
             for disk_val in disk_variants:

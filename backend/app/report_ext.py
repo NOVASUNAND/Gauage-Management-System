@@ -47,7 +47,25 @@ def ensure_reports_new_tables(db: Session):
             )
             """
         ))
-        db.execute(text("ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1"))
+        for alter_stmt in [
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS gauge_id INTEGER",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS title TEXT",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS notes TEXT",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "ALTER TABLE public.reports ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS bucket TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS object_key TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS etag TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS size_bytes BIGINT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS content_type TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS original_name TEXT",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS uploaded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()",
+            "ALTER TABLE public.report_files ADD COLUMN IF NOT EXISTS company_id INTEGER NOT NULL DEFAULT 1",
+        ]:
+            try:
+                db.execute(text(alter_stmt))
+            except Exception:
+                pass
         db.commit()
     except Exception:
         try:
@@ -207,6 +225,7 @@ def delete_report(gauge_id: int, report_id: int, db: Session = Depends(get_db)):
     for f in files:
         if f.get("object_key"):
             storage.remove(f["object_key"])
+    db.execute(text("DELETE FROM public.report_files WHERE report_id = :rid"), {"rid": report_id})
     db.execute(text("DELETE FROM public.reports WHERE id = :rid"), {"rid": report_id})
     db.commit()
     return None
